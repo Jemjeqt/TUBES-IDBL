@@ -1,204 +1,158 @@
+import altair as alt
 import joblib
+import numpy as np
 import pandas as pd
 import streamlit as st
 
-FITUR_UKURAN = {
-    'Area': 'Luas biji',
-    'Perimeter': 'Keliling biji',
-    'MajorAxisLength': 'Panjang sumbu terpanjang',
-    'MinorAxisLength': 'Panjang sumbu terpendek',
-    'ConvexArea': 'Luas bidang cembung terkecil yang membungkus biji',
-    'EquivDiameter': 'Diameter lingkaran dengan luas yang sama dengan biji',
+WARNA = {
+    'Dangkal-lemah': '#6baed6',
+    'Dangkal-kuat': '#d7301f',
+    'Dalam-lemah': '#74a57f',
+    'Dalam-kuat': '#6a3d9a',
 }
-
-FITUR_BENTUK = {
-    'AspectRation': 'Panjang dibagi lebar. Makin besar, biji makin lonjong',
-    'Eccentricity': 'Tingkat kelonjongan bentuk elips biji',
-    'Extent': 'Perbandingan luas biji dengan kotak pembatasnya',
-    'Solidity': 'Luas biji dibagi luas bidang cembung. Makin dekat 1, tepi makin halus',
-    'roundness': 'Tingkat kebulatan. Makin dekat 1, biji makin bulat',
-    'Compactness': 'Tingkat kepadatan bentuk biji',
-    'ShapeFactor1': 'Faktor bentuk 1',
-    'ShapeFactor2': 'Faktor bentuk 2',
-    'ShapeFactor3': 'Faktor bentuk 3',
-    'ShapeFactor4': 'Faktor bentuk 4',
-}
-
-URUTAN_MODEL = [
-    'Area', 'Perimeter', 'MajorAxisLength', 'MinorAxisLength',
-    'AspectRation', 'Eccentricity', 'ConvexArea', 'EquivDiameter',
-    'Extent', 'Solidity', 'roundness', 'Compactness',
-    'ShapeFactor1', 'ShapeFactor2', 'ShapeFactor3', 'ShapeFactor4'
+NAMA_BULAN = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ]
-
-CIRI_CLUSTER = {
-    0: "Biji berukuran kecil dengan bentuk paling bulat.",
-    1: "Biji berukuran sangat besar. Pada data latih, cluster ini hampir seluruhnya varietas BOMBAY.",
-    2: "Biji berukuran menengah dengan bentuk paling lonjong.",
-}
-
-BIJI_PER_VARIETAS = 50
+BATAS_TITIK_PETA = 5000
 
 
 @st.cache_resource
 def muat_model():
-    scaler = joblib.load('scaler_drybean.joblib')
-    kmeans = joblib.load('kmeans_drybean.joblib')
-    return scaler, kmeans
+    scaler = joblib.load('scaler_gempa.joblib')
+    paket = joblib.load('kmeans_gempa.joblib')
+    return scaler, paket['model'], paket['nama']
 
 
 @st.cache_data
-def muat_contoh():
-    return pd.read_csv('contoh_biji.csv')
+def muat_riwayat():
+    return pd.read_csv('riwayat_gempa.csv.gz', parse_dates=['datetime'])
 
 
-def isi_dari_contoh():
-    biji = contoh[contoh['Class'] == st.session_state['varietas']].reset_index(drop=True)
-    baris = biji.iloc[st.session_state['nomor_biji'] - 1]
-    for fitur in URUTAN_MODEL:
-        st.session_state[fitur] = float(baris[fitur])
+@st.cache_data
+def muat_kota():
+    return pd.read_csv('kota.csv', index_col='nama')
 
 
-def kolom_input(daftar_fitur):
-    for fitur, keterangan in daftar_fitur.items():
-        rata = float(scaler.mean_[URUTAN_MODEL.index(fitur)])
-        st.number_input(
-            fitur,
-            key=fitur,
-            help=keterangan,
-            format="%.2f" if rata >= 100 else "%.6f",
-        )
+def jarak_km(lintang, bujur, titik):
+    lat1, lon1 = np.radians(lintang), np.radians(bujur)
+    lat2, lon2 = np.radians(titik['latitude']), np.radians(titik['longitude'])
+    a = np.sin((lat2 - lat1) / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371 * np.arcsin(np.sqrt(a))
 
 
-def baca_file(berkas):
-    if berkas.name.lower().endswith('.csv'):
-        return pd.read_csv(berkas)
-    return pd.read_excel(berkas)
+def skala_warna():
+    return alt.Scale(domain=list(WARNA), range=list(WARNA.values()))
 
 
-scaler, kmeans = muat_model()
-contoh = muat_contoh()
+scaler, kmeans, nama_cluster = muat_model()
+riwayat = muat_riwayat()
+kota = muat_kota()
 
-if 'varietas' not in st.session_state:
-    st.session_state['varietas'] = sorted(contoh['Class'].unique())[0]
-    st.session_state['nomor_biji'] = 1
-    isi_dari_contoh()
-
-st.title("Segmentasi Biji Kacang Kering")
+st.title("Kelompok Gempa Indonesia")
 st.write(
-    "Aplikasi ini menentukan biji kacang kering masuk ke kelompok (cluster) yang mana, "
-    "berdasarkan ukuran dan bentuknya. Modelnya K-Means dengan 3 cluster."
+    "Gempa dikelompokkan dengan K-Means berdasarkan kedalaman dan magnitudo. "
+    "Aplikasi ini menampilkan gempa yang sudah tercatat, bukan memprediksi gempa."
 )
 
-tab_satu, tab_file = st.tabs(["Coba satu biji", "Unggah file"])
+tab_riwayat, tab_cek = st.tabs(["Jelajah riwayat", "Cek kelompok"])
 
-with tab_satu:
-    st.markdown(
-        "1. Pilih biji contoh dari dataset.\n"
-        "2. Klik **Tentukan cluster**.\n"
-        "3. Baca hasilnya. Nilai ukuran dan bentuk bisa diubah dulu lewat bagian di bawah."
-    )
-
+with tab_riwayat:
     kiri, kanan = st.columns(2)
-    kiri.selectbox(
-        "Varietas biji contoh",
-        sorted(contoh['Class'].unique()),
-        key='varietas',
-        on_change=isi_dari_contoh,
-        help="Varietas hanya dipakai untuk memilih biji contoh. Model tidak memakainya.",
-    )
-    kanan.number_input(
-        f"Biji contoh ke- (1 sampai {BIJI_PER_VARIETAS})",
-        min_value=1,
-        max_value=BIJI_PER_VARIETAS,
-        step=1,
-        key='nomor_biji',
-        on_change=isi_dari_contoh,
+    tempat = kiri.selectbox("Tempat", kota.index, index=kota.index.get_loc('Bandung'))
+    radius = kanan.slider("Radius dari pusat kota (km)", 25, 300, 100, step=25)
+    daftar_tahun = sorted(riwayat['datetime'].dt.year.unique(), reverse=True)
+    tahun = kiri.selectbox("Tahun", daftar_tahun)
+    bulan = kanan.selectbox("Bulan", ['Semua bulan'] + NAMA_BULAN)
+    st.caption(
+        f"Data {riwayat['datetime'].min():%d-%m-%Y} sampai {riwayat['datetime'].max():%d-%m-%Y}, "
+        "waktu dalam WIB. Sumber: BMKG lewat Kaggle."
     )
 
-    with st.expander("Lihat atau ubah 16 nilai ukuran dan bentuk biji"):
-        kolom_ukuran, kolom_bentuk = st.columns(2)
-        with kolom_ukuran:
-            st.markdown("**Ukuran biji**")
-            kolom_input(FITUR_UKURAN)
-        with kolom_bentuk:
-            st.markdown("**Bentuk biji**")
-            kolom_input(FITUR_BENTUK)
+    pilihan = riwayat[riwayat['datetime'].dt.year == tahun]
+    if bulan != 'Semua bulan':
+        pilihan = pilihan[pilihan['datetime'].dt.month == NAMA_BULAN.index(bulan) + 1]
+    pusat = kota.loc[tempat]
+    pilihan = pilihan.assign(jarak=jarak_km(pusat['latitude'], pusat['longitude'], pilihan).round(1))
+    pilihan = pilihan[pilihan['jarak'] <= radius].sort_values('datetime', ascending=False)
 
-    if st.button("Tentukan cluster", type="primary"):
-        data_baru = pd.DataFrame(
-            [{fitur: st.session_state[fitur] for fitur in URUTAN_MODEL}],
-            columns=URUTAN_MODEL,
+    st.subheader(f"{len(pilihan):,} gempa dalam radius {radius} km dari {tempat}".replace(',', '.'))
+    if pilihan.empty:
+        st.info("Tidak ada gempa tercatat untuk pilihan ini. Perbesar radius atau ganti bulan.")
+    else:
+        jumlah = pilihan['kelompok'].value_counts()
+        for kolom, nama in zip(st.columns(len(WARNA)), WARNA):
+            kolom.metric(nama, int(jumlah.get(nama, 0)))
+
+        titik = pilihan.head(BATAS_TITIK_PETA)
+        st.map(titik.assign(warna=titik['kelompok'].map(WARNA)), color='warna', size=1500)
+        st.markdown(" | ".join(f":color[{nama}]{{foreground=\"{warna}\"}}" for nama, warna in WARNA.items()))
+        if len(pilihan) > BATAS_TITIK_PETA:
+            st.caption(f"Peta hanya menampilkan {BATAS_TITIK_PETA} gempa terbaru. Tabel memuat semuanya.")
+
+        st.dataframe(
+            pilihan[['datetime', 'location', 'jarak', 'depth', 'magnitude', 'kelompok']],
+            hide_index=True,
+            column_config={
+                'datetime': st.column_config.DatetimeColumn("Waktu (WIB)", format="DD-MM-YYYY HH:mm"),
+                'location': "Wilayah",
+                'jarak': "Jarak (km)",
+                'depth': "Kedalaman (km)",
+                'magnitude': st.column_config.NumberColumn("Magnitudo", format="%.1f"),
+                'kelompok': "Kelompok",
+            },
         )
-        cluster = int(kmeans.predict(scaler.transform(data_baru))[0])
 
-        st.metric("Cluster biji ini", f"Cluster {cluster}")
-        st.write(CIRI_CLUSTER.get(cluster, ""))
+with tab_cek:
+    with st.form('cek'):
+        kiri, kanan = st.columns(2)
+        kedalaman = kiri.number_input("Kedalaman (km)", 0.0, 700.0, 10.0)
+        magnitudo = kanan.number_input(
+            "Magnitudo",
+            float(riwayat['magnitude'].min()),
+            float(riwayat['magnitude'].max()),
+            5.0,
+            step=0.1,
+        )
+        dikirim = st.form_submit_button("Cek kelompok", type="primary")
 
-        with st.expander("Bandingkan dengan biji khas tiap cluster"):
-            centroid = pd.DataFrame(
-                scaler.inverse_transform(kmeans.cluster_centers_),
-                columns=URUTAN_MODEL,
-            ).round(4)
-            centroid.index.name = 'Cluster'
-            st.dataframe(centroid)
-            st.caption("Tiap baris adalah nilai rata-rata biji pada cluster tersebut.")
+    if dikirim:
+        data_baru = pd.DataFrame({'depth': [np.log1p(kedalaman)], 'magnitude': [magnitudo]})
+        kelompok = nama_cluster[int(kmeans.predict(scaler.transform(data_baru))[0])]
+        anggota = riwayat[riwayat['kelompok'] == kelompok]
 
-with tab_file:
-    st.markdown(
-        "1. Siapkan file CSV atau Excel dengan 16 kolom ukuran dan bentuk biji, "
-        "dengan nama kolom yang sama seperti dataset. Kolom lain diabaikan.\n"
-        "2. Unggah file di bawah.\n"
-        "3. Lihat hasilnya, lalu unduh tabel yang sudah diberi kolom Cluster."
-    )
-    st.download_button(
-        "Unduh contoh file",
-        data=contoh.to_csv(index=False),
-        file_name="contoh_biji.csv",
-        mime="text/csv",
-        help="Berisi 350 biji dari dataset. Kolom Class diabaikan oleh aplikasi.",
-    )
+        st.metric("Kelompok gempa ini", kelompok)
+        st.write(
+            f"Rata-rata kelompok ini: kedalaman {anggota['depth'].mean():.0f} km, "
+            f"magnitudo {anggota['magnitude'].mean():.1f}."
+        )
 
-    berkas = st.file_uploader("Unggah file CSV atau Excel", type=["csv", "xlsx"])
-    if berkas is not None:
-        try:
-            tabel = baca_file(berkas)
-        except Exception:
-            st.error("File tidak bisa dibaca. Pastikan formatnya CSV atau Excel (.xlsx) yang valid.")
-            st.stop()
+        contoh = riwayat.sample(4000, random_state=42)
+        sumbu_x = alt.X('magnitude', title='Magnitudo')
+        sumbu_y = alt.Y(
+            'depth',
+            title='Kedalaman (km)',
+            scale=alt.Scale(type='symlog', reverse=True),
+            axis=alt.Axis(values=[0, 5, 10, 30, 70, 150, 300, 700]),
+        )
+        latar = alt.Chart(contoh).mark_circle(size=18, opacity=0.4).encode(
+            x=sumbu_x,
+            y=sumbu_y,
+            color=alt.Color('kelompok', scale=skala_warna(), title='Kelompok'),
+        )
+        masukan = alt.Chart(
+            pd.DataFrame({'depth': [kedalaman], 'magnitude': [magnitudo]})
+        ).mark_point(shape='diamond', size=250, filled=True, color='black').encode(x=sumbu_x, y=sumbu_y)
+        st.altair_chart(latar + masukan)
+        st.caption("Belah ketupat hitam adalah input. Titik lain adalah sampel 4.000 gempa.")
 
-        kolom_hilang = [fitur for fitur in URUTAN_MODEL if fitur not in tabel.columns]
-        if kolom_hilang:
-            st.error(
-                "Kolom berikut tidak ditemukan: " + ", ".join(kolom_hilang)
-                + ". Samakan nama kolom dengan contoh file, lalu unggah ulang."
-            )
-            st.stop()
-
-        fitur_angka = tabel[URUTAN_MODEL].apply(pd.to_numeric, errors='coerce')
-        baris_rusak = fitur_angka.isnull().any(axis=1)
-        if baris_rusak.any():
-            st.warning(
-                f"{int(baris_rusak.sum())} baris dilewati karena ada nilai kosong atau bukan angka."
-            )
-        tabel = tabel[~baris_rusak].copy()
-        fitur_angka = fitur_angka[~baris_rusak]
-
-        if tabel.empty:
-            st.error("Tidak ada baris yang valid. Periksa isi file, lalu unggah ulang.")
-            st.stop()
-
-        tabel['Cluster'] = kmeans.predict(scaler.transform(fitur_angka))
-
-        st.subheader("Hasil")
-        jumlah = tabel['Cluster'].value_counts().sort_index()
-        kolom_jumlah = st.columns(len(jumlah))
-        for kolom, (nomor, banyak) in zip(kolom_jumlah, jumlah.items()):
-            kolom.metric(f"Cluster {nomor}", f"{banyak} biji")
-        st.dataframe(tabel)
-        st.download_button(
-            "Unduh hasil (CSV)",
-            data=tabel.to_csv(index=False),
-            file_name="hasil_cluster_biji.csv",
-            mime="text/csv",
+    with st.expander("Arti tiap kelompok"):
+        st.dataframe(
+            riwayat.groupby('kelompok')[['depth', 'magnitude']].mean().round(1)
+            .assign(jumlah=riwayat['kelompok'].value_counts())
+            .rename(columns={'depth': 'Kedalaman rata-rata (km)', 'magnitude': 'Magnitudo rata-rata', 'jumlah': 'Jumlah gempa'})
+        )
+        st.caption(
+            "Dangkal, dalam, lemah, dan kuat bersifat relatif antar kelompok pada data ini, "
+            "bukan klasifikasi resmi BMKG."
         )

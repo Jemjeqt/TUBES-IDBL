@@ -85,8 +85,13 @@ with tab_riwayat:
             kolom.metric(nama, int(jumlah.get(nama, 0)))
 
         titik = pilihan.head(BATAS_TITIK_PETA)
-        st.map(titik.assign(warna=titik['kelompok'].map(WARNA)), color='warna', size=1500)
-        st.markdown(" | ".join(f":color[{nama}]{{foreground=\"{warna}\"}}" for nama, warna in WARNA.items()))
+        peta, legenda = st.columns([4, 1])
+        peta.map(titik.assign(warna=titik['kelompok'].map(WARNA)), color='warna', size=1500)
+        legenda.html("<div>Kelompok</div>" + "".join(
+            '<div style="display:flex;align-items:center;gap:8px">'
+            f'<span style="width:12px;height:12px;border-radius:50%;background:{warna}"></span>{nama}</div>'
+            for nama, warna in WARNA.items()
+        ))
         if len(pilihan) > BATAS_TITIK_PETA:
             st.caption(f"Peta hanya menampilkan {BATAS_TITIK_PETA} gempa terbaru. Tabel memuat semuanya.")
 
@@ -138,13 +143,13 @@ with tab_cek:
         latar = alt.Chart(contoh).mark_circle(size=18, opacity=0.4).encode(
             x=sumbu_x,
             y=sumbu_y,
-            color=alt.Color('kelompok', scale=skala_warna(), title='Kelompok'),
+            color=alt.Color('kelompok', scale=skala_warna(), title='Kelompok', legend=alt.Legend(symbolOpacity=1)),
         )
         masukan = alt.Chart(
             pd.DataFrame({'depth': [kedalaman], 'magnitude': [magnitudo]})
-        ).mark_point(shape='diamond', size=250, filled=True, color='black').encode(x=sumbu_x, y=sumbu_y)
+        ).mark_point(shape='diamond', size=250, filled=True, color='white').encode(x=sumbu_x, y=sumbu_y)
         st.altair_chart(latar + masukan)
-        st.caption("Belah ketupat hitam adalah input. Titik lain adalah sampel 4.000 gempa.")
+        st.caption("Belah ketupat putih adalah input. Titik lain adalah sampel 4.000 gempa.")
 
     with st.expander("Arti tiap kelompok"):
         st.dataframe(

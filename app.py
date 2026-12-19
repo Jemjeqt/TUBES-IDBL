@@ -10,6 +10,11 @@ WARNA = {
     'Dalam-lemah': '#74a57f',
     'Dalam-kuat': '#6a3d9a',
 }
+WARNA_DBSCAN = {
+    'Cluster utama': '#3fa88c',
+    'Cluster kecil': '#e0a030',
+    'Noise': '#8a9491',
+}
 NAMA_BULAN = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
@@ -26,7 +31,13 @@ def muat_model():
 
 @st.cache_data
 def muat_riwayat():
-    return pd.read_csv('riwayat_gempa.csv.gz', parse_dates=['datetime'])
+    riwayat = pd.read_csv('riwayat_gempa.csv.gz', parse_dates=['datetime'])
+    # Urutan baris dbscan_gempa.csv.gz sama dengan riwayat_gempa.csv.gz
+    riwayat['cluster'] = pd.read_csv('dbscan_gempa.csv.gz')['cluster']
+    riwayat['kelompok_dbscan'] = np.select(
+        [riwayat['cluster'] == -1, riwayat['cluster'] == 0], ['Noise', 'Cluster utama'], 'Cluster kecil'
+    )
+    return riwayat
 
 
 @st.cache_data
@@ -45,25 +56,13 @@ def skala_warna():
     return alt.Scale(domain=list(WARNA), range=list(WARNA.values()))
 
 
-scaler, kmeans, nama_cluster = muat_model()
-riwayat = muat_riwayat()
-kota = muat_kota()
-
-st.title("Kelompok Gempa Indonesia")
-st.write(
-    "Gempa dikelompokkan dengan K-Means berdasarkan kedalaman dan magnitudo. "
-    "Aplikasi ini menampilkan gempa yang sudah tercatat, bukan memprediksi gempa."
-)
-
-tab_riwayat, tab_cek = st.tabs(["Jelajah riwayat", "Cek kelompok"])
-
-with tab_riwayat:
+def jelajah_riwayat(kolom_kelompok, warna_kelompok, kolom_tabel):
     kiri, kanan = st.columns(2)
-    tempat = kiri.selectbox("Tempat", kota.index, index=kota.index.get_loc('Bandung'))
-    radius = kanan.slider("Radius dari pusat kota (km)", 25, 300, 100, step=25)
+    tempat = kiri.selectbox("Tempat", kota.index, index=kota.index.get_loc('Bandung'), key=f'tempat_{kolom_kelompok}')
+    radius = kanan.slider("Radius dari pusat kota (km)", 25, 300, 100, step=25, key=f'radius_{kolom_kelompok}')
     daftar_tahun = sorted(riwayat['datetime'].dt.year.unique(), reverse=True)
-    tahun = kiri.selectbox("Tahun", daftar_tahun)
-    bulan = kanan.selectbox("Bulan", ['Semua bulan'] + NAMA_BULAN)
+    tahun = kiri.selectbox("Tahun", daftar_tahun, key=f'tahun_{kolom_kelompok}')
+    bulan = kanan.selectbox("Bulan", ['Semua bulan'] + NAMA_BULAN, key=f'bulan_{kolom_kelompok}')
     st.caption(
         f"Data {riwayat['datetime'].min():%d-%m-%Y} sampai {riwayat['datetime'].max():%d-%m-%Y}, "
         "waktu dalam WIB. Sumber: BMKG lewat Kaggle."
@@ -80,23 +79,23 @@ with tab_riwayat:
     if pilihan.empty:
         st.info("Tidak ada gempa tercatat untuk pilihan ini. Perbesar radius atau ganti bulan.")
     else:
-        jumlah = pilihan['kelompok'].value_counts()
-        for kolom, nama in zip(st.columns(len(WARNA)), WARNA):
+        jumlah = pilihan[kolom_kelompok].value_counts()
+        for kolom, nama in zip(st.columns(len(warna_kelompok)), warna_kelompok):
             kolom.metric(nama, int(jumlah.get(nama, 0)))
 
         titik = pilihan.head(BATAS_TITIK_PETA)
         peta, legenda = st.columns([4, 1])
-        peta.map(titik.assign(warna=titik['kelompok'].map(WARNA)), color='warna', size=1500)
+        peta.map(titik.assign(warna=titik[kolom_kelompok].map(warna_kelompok)), color='warna', size=1500)
         legenda.html("<div>Kelompok</div>" + "".join(
             '<div style="display:flex;align-items:center;gap:8px">'
             f'<span style="width:12px;height:12px;border-radius:50%;background:{warna}"></span>{nama}</div>'
-            for nama, warna in WARNA.items()
+            for nama, warna in warna_kelompok.items()
         ))
         if len(pilihan) > BATAS_TITIK_PETA:
             st.caption(f"Peta hanya menampilkan {BATAS_TITIK_PETA} gempa terbaru. Tabel memuat semuanya.")
 
         st.dataframe(
-            pilihan[['datetime', 'location', 'jarak', 'depth', 'magnitude', 'kelompok']],
+            pilihan[['datetime', 'location', 'jarak', 'depth', 'magnitude', *kolom_tabel]],
             hide_index=True,
             column_config={
                 'datetime': st.column_config.DatetimeColumn("Waktu (WIB)", format="DD-MM-YYYY HH:mm"),
@@ -104,9 +103,26 @@ with tab_riwayat:
                 'jarak': "Jarak (km)",
                 'depth': "Kedalaman (km)",
                 'magnitude': st.column_config.NumberColumn("Magnitudo", format="%.1f"),
-                'kelompok': "Kelompok",
+                **kolom_tabel,
             },
         )
+
+
+scaler, kmeans, nama_cluster = muat_model()
+riwayat = muat_riwayat()
+kota = muat_kota()
+
+st.title("Kelompok Gempa Indonesia")
+st.write(
+    "Gempa dikelompokkan berdasarkan kedalaman dan magnitudo. "
+    "Tab Jelajah riwayat dan Cek kelompok memakai K-Means, tab DBSCAN memakai DBSCAN. "
+    "Aplikasi ini menampilkan gempa yang sudah tercatat, bukan memprediksi gempa."
+)
+
+tab_riwayat, tab_cek, tab_dbscan = st.tabs(["Jelajah riwayat", "Cek kelompok", "DBSCAN"])
+
+with tab_riwayat:
+    jelajah_riwayat('kelompok', WARNA, {'kelompok': "Kelompok"})
 
 with tab_cek:
     with st.form('cek'):
@@ -160,4 +176,39 @@ with tab_cek:
         st.caption(
             "Dangkal, dalam, lemah, dan kuat bersifat relatif antar kelompok pada data ini, "
             "bukan klasifikasi resmi BMKG."
+        )
+
+with tab_dbscan:
+    persen = riwayat['kelompok_dbscan'].value_counts(normalize=True) * 100
+    st.write(
+        f"DBSCAN (eps 0,015 dan min_samples 20) membentuk {riwayat['cluster'].max() + 1} cluster. "
+        f"Cluster utama memuat {persen['Cluster utama']:.0f}% gempa, "
+        f"cluster kecil {persen['Cluster kecil']:.0f}%, dan noise {persen['Noise']:.0f}%. "
+        "Noise adalah gempa yang tidak masuk kelompok padat mana pun, bukan data yang salah."
+    )
+    jelajah_riwayat(
+        'kelompok_dbscan', WARNA_DBSCAN, {'kelompok_dbscan': "Kelompok", 'cluster': "Nomor cluster"}
+    )
+
+    with st.expander("Profil tiap cluster"):
+        st.dataframe(
+            riwayat.groupby('cluster').agg(
+                jumlah=('depth', 'size'),
+                kedalaman=('depth', 'mean'),
+                magnitudo=('magnitude', 'mean'),
+                magnitudo_min=('magnitude', 'min'),
+                magnitudo_maks=('magnitude', 'max'),
+            ).round(2).sort_values('jumlah', ascending=False),
+            column_config={
+                'cluster': "Nomor cluster",
+                'jumlah': "Jumlah gempa",
+                'kedalaman': "Kedalaman rata-rata (km)",
+                'magnitudo': "Magnitudo rata-rata",
+                'magnitudo_min': "Magnitudo terkecil",
+                'magnitudo_maks': "Magnitudo terbesar",
+            },
+        )
+        st.caption(
+            "Nomor -1 adalah noise. Silhouette -0,71 pada sampel 5.000 gempa non-noise, "
+            "jadi pemisahan antarcluster belum baik."
         )

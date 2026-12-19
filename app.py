@@ -56,13 +56,33 @@ def skala_warna():
     return alt.Scale(domain=list(WARNA), range=list(WARNA.values()))
 
 
-def jelajah_riwayat(kolom_kelompok, warna_kelompok, kolom_tabel):
+scaler, kmeans, nama_cluster = muat_model()
+riwayat = muat_riwayat()
+kota = muat_kota()
+
+st.title("Kelompok Gempa Indonesia")
+st.write(
+    "Gempa dikelompokkan berdasarkan kedalaman dan magnitudo. "
+    "Aplikasi ini menampilkan gempa yang sudah tercatat, bukan memprediksi gempa."
+)
+
+model = st.selectbox("Model", ["K-Means", "DBSCAN"])
+if model == "K-Means":
+    kolom_kelompok, warna_kelompok = 'kelompok', WARNA
+    kolom_tabel = {'kelompok': "Kelompok"}
+    tab_riwayat, tab_cek = st.tabs(["Jelajah riwayat", "Cek kelompok"])
+else:
+    kolom_kelompok, warna_kelompok = 'kelompok_dbscan', WARNA_DBSCAN
+    kolom_tabel = {'kelompok_dbscan': "Kelompok", 'cluster': "Nomor cluster"}
+    tab_riwayat, tab_profil = st.tabs(["Jelajah riwayat", "Profil cluster"])
+
+with tab_riwayat:
     kiri, kanan = st.columns(2)
-    tempat = kiri.selectbox("Tempat", kota.index, index=kota.index.get_loc('Bandung'), key=f'tempat_{kolom_kelompok}')
-    radius = kanan.slider("Radius dari pusat kota (km)", 25, 300, 100, step=25, key=f'radius_{kolom_kelompok}')
+    tempat = kiri.selectbox("Tempat", kota.index, index=kota.index.get_loc('Bandung'))
+    radius = kanan.slider("Radius dari pusat kota (km)", 25, 300, 100, step=25)
     daftar_tahun = sorted(riwayat['datetime'].dt.year.unique(), reverse=True)
-    tahun = kiri.selectbox("Tahun", daftar_tahun, key=f'tahun_{kolom_kelompok}')
-    bulan = kanan.selectbox("Bulan", ['Semua bulan'] + NAMA_BULAN, key=f'bulan_{kolom_kelompok}')
+    tahun = kiri.selectbox("Tahun", daftar_tahun)
+    bulan = kanan.selectbox("Bulan", ['Semua bulan'] + NAMA_BULAN)
     st.caption(
         f"Data {riwayat['datetime'].min():%d-%m-%Y} sampai {riwayat['datetime'].max():%d-%m-%Y}, "
         "waktu dalam WIB. Sumber: BMKG lewat Kaggle."
@@ -107,90 +127,70 @@ def jelajah_riwayat(kolom_kelompok, warna_kelompok, kolom_tabel):
             },
         )
 
+if model == "K-Means":
+    with tab_cek:
+        with st.form('cek'):
+            kiri, kanan = st.columns(2)
+            kedalaman = kiri.number_input("Kedalaman (km)", 0.0, 700.0, 10.0)
+            magnitudo = kanan.number_input(
+                "Magnitudo",
+                float(riwayat['magnitude'].min()),
+                float(riwayat['magnitude'].max()),
+                5.0,
+                step=0.1,
+            )
+            dikirim = st.form_submit_button("Cek kelompok", type="primary")
 
-scaler, kmeans, nama_cluster = muat_model()
-riwayat = muat_riwayat()
-kota = muat_kota()
+        if dikirim:
+            data_baru = pd.DataFrame({'depth': [np.log1p(kedalaman)], 'magnitude': [magnitudo]})
+            kelompok = nama_cluster[int(kmeans.predict(scaler.transform(data_baru))[0])]
+            anggota = riwayat[riwayat['kelompok'] == kelompok]
 
-st.title("Kelompok Gempa Indonesia")
-st.write(
-    "Gempa dikelompokkan berdasarkan kedalaman dan magnitudo. "
-    "Tab Jelajah riwayat dan Cek kelompok memakai K-Means, tab DBSCAN memakai DBSCAN. "
-    "Aplikasi ini menampilkan gempa yang sudah tercatat, bukan memprediksi gempa."
-)
+            st.metric("Kelompok gempa ini", kelompok)
+            st.write(
+                f"Rata-rata kelompok ini: kedalaman {anggota['depth'].mean():.0f} km, "
+                f"magnitudo {anggota['magnitude'].mean():.1f}."
+            )
 
-tab_riwayat, tab_cek, tab_dbscan = st.tabs(["Jelajah riwayat", "Cek kelompok", "DBSCAN"])
+            contoh = riwayat.sample(4000, random_state=42)
+            sumbu_x = alt.X('magnitude', title='Magnitudo')
+            sumbu_y = alt.Y(
+                'depth',
+                title='Kedalaman (km)',
+                scale=alt.Scale(type='symlog', reverse=True),
+                axis=alt.Axis(values=[0, 5, 10, 30, 70, 150, 300, 700]),
+            )
+            latar = alt.Chart(contoh).mark_circle(size=18, opacity=0.4).encode(
+                x=sumbu_x,
+                y=sumbu_y,
+                color=alt.Color('kelompok', scale=skala_warna(), title='Kelompok', legend=alt.Legend(symbolOpacity=1)),
+            )
+            masukan = alt.Chart(
+                pd.DataFrame({'depth': [kedalaman], 'magnitude': [magnitudo]})
+            ).mark_point(shape='diamond', size=250, filled=True, color='white').encode(x=sumbu_x, y=sumbu_y)
+            st.altair_chart(latar + masukan)
+            st.caption("Belah ketupat putih adalah input. Titik lain adalah sampel 4.000 gempa.")
 
-with tab_riwayat:
-    jelajah_riwayat('kelompok', WARNA, {'kelompok': "Kelompok"})
-
-with tab_cek:
-    with st.form('cek'):
-        kiri, kanan = st.columns(2)
-        kedalaman = kiri.number_input("Kedalaman (km)", 0.0, 700.0, 10.0)
-        magnitudo = kanan.number_input(
-            "Magnitudo",
-            float(riwayat['magnitude'].min()),
-            float(riwayat['magnitude'].max()),
-            5.0,
-            step=0.1,
-        )
-        dikirim = st.form_submit_button("Cek kelompok", type="primary")
-
-    if dikirim:
-        data_baru = pd.DataFrame({'depth': [np.log1p(kedalaman)], 'magnitude': [magnitudo]})
-        kelompok = nama_cluster[int(kmeans.predict(scaler.transform(data_baru))[0])]
-        anggota = riwayat[riwayat['kelompok'] == kelompok]
-
-        st.metric("Kelompok gempa ini", kelompok)
+        with st.expander("Arti tiap kelompok"):
+            st.dataframe(
+                riwayat.groupby('kelompok')[['depth', 'magnitude']].mean().round(1)
+                .assign(jumlah=riwayat['kelompok'].value_counts())
+                .rename(columns={'depth': 'Kedalaman rata-rata (km)', 'magnitude': 'Magnitudo rata-rata', 'jumlah': 'Jumlah gempa'})
+            )
+            st.caption(
+                "Dangkal, dalam, lemah, dan kuat bersifat relatif antar kelompok pada data ini, "
+                "bukan klasifikasi resmi BMKG."
+            )
+else:
+    with tab_profil:
+        persen = riwayat['kelompok_dbscan'].value_counts(normalize=True) * 100
         st.write(
-            f"Rata-rata kelompok ini: kedalaman {anggota['depth'].mean():.0f} km, "
-            f"magnitudo {anggota['magnitude'].mean():.1f}."
+            f"DBSCAN (eps 0,015 dan min_samples 20) membentuk {riwayat['cluster'].max() + 1} cluster. "
+            f"Cluster utama memuat {persen['Cluster utama']:.0f}% gempa, "
+            f"cluster kecil (gabungan {riwayat['cluster'].max()} cluster lainnya) {persen['Cluster kecil']:.0f}%, "
+            f"dan noise {persen['Noise']:.0f}%. "
+            "Noise adalah gempa yang tidak masuk kelompok padat mana pun, bukan data yang salah."
         )
-
-        contoh = riwayat.sample(4000, random_state=42)
-        sumbu_x = alt.X('magnitude', title='Magnitudo')
-        sumbu_y = alt.Y(
-            'depth',
-            title='Kedalaman (km)',
-            scale=alt.Scale(type='symlog', reverse=True),
-            axis=alt.Axis(values=[0, 5, 10, 30, 70, 150, 300, 700]),
-        )
-        latar = alt.Chart(contoh).mark_circle(size=18, opacity=0.4).encode(
-            x=sumbu_x,
-            y=sumbu_y,
-            color=alt.Color('kelompok', scale=skala_warna(), title='Kelompok', legend=alt.Legend(symbolOpacity=1)),
-        )
-        masukan = alt.Chart(
-            pd.DataFrame({'depth': [kedalaman], 'magnitude': [magnitudo]})
-        ).mark_point(shape='diamond', size=250, filled=True, color='white').encode(x=sumbu_x, y=sumbu_y)
-        st.altair_chart(latar + masukan)
-        st.caption("Belah ketupat putih adalah input. Titik lain adalah sampel 4.000 gempa.")
-
-    with st.expander("Arti tiap kelompok"):
-        st.dataframe(
-            riwayat.groupby('kelompok')[['depth', 'magnitude']].mean().round(1)
-            .assign(jumlah=riwayat['kelompok'].value_counts())
-            .rename(columns={'depth': 'Kedalaman rata-rata (km)', 'magnitude': 'Magnitudo rata-rata', 'jumlah': 'Jumlah gempa'})
-        )
-        st.caption(
-            "Dangkal, dalam, lemah, dan kuat bersifat relatif antar kelompok pada data ini, "
-            "bukan klasifikasi resmi BMKG."
-        )
-
-with tab_dbscan:
-    persen = riwayat['kelompok_dbscan'].value_counts(normalize=True) * 100
-    st.write(
-        f"DBSCAN (eps 0,015 dan min_samples 20) membentuk {riwayat['cluster'].max() + 1} cluster. "
-        f"Cluster utama memuat {persen['Cluster utama']:.0f}% gempa, "
-        f"cluster kecil {persen['Cluster kecil']:.0f}%, dan noise {persen['Noise']:.0f}%. "
-        "Noise adalah gempa yang tidak masuk kelompok padat mana pun, bukan data yang salah."
-    )
-    jelajah_riwayat(
-        'kelompok_dbscan', WARNA_DBSCAN, {'kelompok_dbscan': "Kelompok", 'cluster': "Nomor cluster"}
-    )
-
-    with st.expander("Profil tiap cluster"):
         st.dataframe(
             riwayat.groupby('cluster').agg(
                 jumlah=('depth', 'size'),
